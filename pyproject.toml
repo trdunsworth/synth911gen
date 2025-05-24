@@ -1,0 +1,46 @@
+[project]
+version = "0.1.0"
+description = "A project to create synthetic call data for a primary PSAP"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [
+    {name = "Tony Dunsworth", email = "drddatascience@gmail.com"}
+]
+dependencies = [
+    "fireducks",
+    "PyInquirer",
+    "faker",
+    "numpy",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-cov>=4.0.0",
+]
+
+[project.scripts]
+my-project = "my_project.main:main"
+
+[tool.ruff]
+line-length = 88
+target-version = "py39"
+select = ["E", "F", "B", "I", "N", "UP", "PL", "RUF"]
+ignore = []
+unfixable = []
+exclude = [
+    ".git",
+    ".ruff_cache",
+    "venv",
+    ".venv",
+    "__pycache__",
+]
+
+[tool.ruff.isort]
+known-first-party = ["my_project"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"
