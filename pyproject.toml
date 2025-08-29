@@ -1,4 +1,5 @@
 [project]
+name = "synth911gen"
 version = "0.1.0"
 description = "A project to create synthetic call data for a primary PSAP"
 readme = "README.md"
@@ -8,10 +9,12 @@ authors = [
     {name = "Tony Dunsworth", email = "drddatascience@gmail.com"}
 ]
 dependencies = [
-    "fireducks",
-    "PyInquirer",
+    "questionary",
     "faker",
     "numpy",
+    "ollama",
+    "pandas",
+    "tqdm"
 ]
 
 [project.optional-dependencies]

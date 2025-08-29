@@ -7,10 +7,11 @@ from collections.abc import Set
 from datetime import datetime, timedelta
 
 import numpy as np
+import ollama
 import pandas as pd
 from faker import Faker
 from faker.providers import DynamicProvider
-from PyInquirer import ValidationError, Validator, prompt
+import questionary
 from tqdm import tqdm
 
 # Constants
@@ -132,6 +133,42 @@ class AddressProvider:
                 self.addresses.add(addr)
                 return addr
 
+class OllamaAddressProvider:
+    """
+    An address provider that uses a local Ollama instance to generate addresses.
+    """
+    def __init__(self, city: str, county: str, max_addresses: int = 2500):
+        self.addresses: Set[str] = set()
+        self.city = city
+        self.county = county
+        self.max_addresses = max_addresses
+        self._generate_initial_addresses()
+
+    def _generate_initial_addresses(self):
+        """
+        Generates addresses using Ollama.
+        """
+        try:
+            prompt = f"Generate a list of {self.max_addresses} unique and valid street addresses in {self.city}, {self.county}. Only return the addresses, one per line."
+            response = ollama.generate(model="llama2", prompt=prompt)
+            addresses = response['response'].strip().split('\n')
+            self.addresses = set(addresses)
+        except Exception as e:
+            print(f"Error connecting to Ollama: {e}")
+            print("Falling back to Faker for address generation.")
+            # Fallback to Faker if Ollama is not available
+            faker_provider = AddressProvider(max_addresses=self.max_addresses)
+            self.addresses = faker_provider.addresses
+
+    def get_address(self) -> str:
+        """
+        Get a random address from the generated list.
+        """
+        if not self.addresses:
+            # This can happen if Ollama fails and the fallback also has an issue.
+            return Faker("en_US").street_address()
+        return random.choice(list(self.addresses))
+
 # Initialize address provider
 address_provider = AddressProvider()
 
@@ -145,7 +182,7 @@ street_address_provider = DynamicProvider(
 # TODO: Hook this to a web interface to allow users to generate data on demand.
 
 
-def generate_911_data(num_records=10000, start_date=None, end_date=None, num_names=8):  # noqa: PLR0915
+def generate_911_data(num_records=10000, start_date=None, end_date=None, num_names=8, address_provider=None):  # noqa: PLR0915
     """
     This function generates synthetic 911 dispatch data for a given number of records. This will output a CSV file with the generated data.
     The data includes various fields such as call_id, agency, event_time, day_of_year, week_no, hour, day_night, dow, shift, shift_part, problem, address, priority_number, call_taker, call_reception, dispatcher, queue_time, dispatch_time, phone_time, ack_time, enroute_time, on_scene_time, process_time, total_time and time stamps for various events.
@@ -343,13 +380,12 @@ def generate_911_data(num_records=10000, start_date=None, end_date=None, num_nam
     df_full["problem"], df_full["priority_number"] = zip(*df_full["agency"].apply(assign_problem))  # noqa: E501
 
     # Add address column with a street address
-    fake.add_provider(street_address_provider)
-    df_full["address"] = [fake.street_address() for _ in range(len(df_full))]
-
-    # Define a function to assign call_taker based on shift
-    # Add address column with a street address
-    fake.add_provider(street_address_provider)
-    df_full["address"] = [fake.street_address() for _ in range(len(df_full))]
+    if address_provider:
+        df_full["address"] = [address_provider.get_address() for _ in range(len(df_full))]
+    else:
+        # Fallback to default provider if none is provided
+        default_provider = AddressProvider(max_addresses=num_records)
+        df_full["address"] = [default_provider.get_address() for _ in range(len(df_full))]
 
     # Define a function to assign call_taker based on shift
     def assign_call_taker(shift):
@@ -552,42 +588,6 @@ def generate_911_data(num_records=10000, start_date=None, end_date=None, num_nam
     return df_full, call_taker_names, dispatcher_names
 
 
-class DateValidator(Validator):
-    def validate(self, document):
-        try:
-            date = datetime.strptime(document.text, '%Y-%m-%d')
-            if date > datetime.now():
-                raise ValueError("Start date cannot be in the future")
-            return True
-        except ValueError as e:
-            raise ValidationError(  # noqa: B904
-                message=str(e),
-                cursor_position=len(document.text)
-            )
-
-class DateRangeValidator(Validator):
-    def __init__(self, start_date: str):
-        self.start_date = datetime.strptime(start_date, '%Y-%m-%d')
-        
-    def validate(self, document):
-        try:
-            end_date = datetime.strptime(document.text, '%Y-%m-%d')
-            if end_date <= self.start_date:
-                raise ValidationError(
-                    message="End date must be after start date",
-                    cursor_position=len(document.text)
-                )
-            return True
-        except ValueError as e:
-            raise ValidationError(
-                message=str(e),
-                cursor_position=len(document.text)
-            ) from e
-
-    def __str__(self):
-        return f"DateRangeValidator(start_date={self.start_date})"
-
-
 def main():
     """
     Main entry point for the 911 data generator.
@@ -602,59 +602,70 @@ def main():
         SystemExit: If there are any errors during data generation or file operations
     """
     try:
-        # Define input questions with validation
-        questions = [
-            {
-                'type': 'input',
-                'name': 'num_records',
-                'message': 'How many records would you like to generate?',
-                'default': '10000',
-                'validate': lambda val: (
-                    val.isdigit() and 0 < int(val) <= MAX_RECORDS
-                ) or f'Please enter a number between 1 and {MAX_RECORDS}'
-            },
-            {
-                'type': 'input',
-                'name': 'start_date',
-                'message': 'Enter start date (YYYY-MM-DD):',
-                'default': '2024-01-01',
-                'validate': DateValidator
-            },
-            {
-                'type': 'input',
-                'name': 'end_date',
-                'message': 'Enter end date (YYYY-MM-DD):',
-                'default': '2024-12-31',
-                'validate': lambda val: DateRangeValidator(val).validate(val)
-            },
-            {
-                'type': 'input',
-                'name': 'num_names',
-                'message': 'How many names would you like to generate per shift?',
-                'default': '8',
-                'validate': lambda val: (
-                    val.isdigit() and 0 < int(val) <= MAX_NAMES_PER_SHIFT
-                ) or f'Please enter a number between 1 and {MAX_NAMES_PER_SHIFT}'
-            },
-            {
-                'type': 'input',
-                'name': 'output_file',
-                'message': 'Enter the output file path:',
-                'default': 'computer_aided_dispatch.csv',
-                'validate': lambda val: os.path.splitext(val)[1] == '.csv' or 
-                    'Please enter a valid CSV file name'
-            }
-        ]
+        num_records = questionary.text(
+            'How many records would you like to generate?',
+            default='10000',
+            validate=lambda val: (
+                val.isdigit() and 0 < int(val) <= MAX_RECORDS
+            ) or f'Please enter a number between 1 and {MAX_RECORDS}'
+        ).ask()
 
-        # Get user input
-        answers = prompt(questions)
-        
+        use_ollama = questionary.confirm(
+            'Do you want to use Ollama for address generation?',
+            default=False
+        ).ask()
+
+        city = ""
+        county = ""
+        if use_ollama:
+            city = questionary.text('Enter the city for address generation:').ask()
+            county = questionary.text('Enter the county for address generation:').ask()
+
+        start_date = questionary.text(
+            'Enter start date (YYYY-MM-DD):',
+            default='2024-01-01',
+            validate=lambda val: datetime.strptime(val, '%Y-%m-%d') < datetime.now() or "Start date cannot be in the future"
+        ).ask()
+
+        end_date = questionary.text(
+            'Enter end date (YYYY-MM-DD):',
+            default='2024-12-31',
+            validate=lambda val: datetime.strptime(val, '%Y-%m-%d') > datetime.strptime(start_date, '%Y-%m-%d') or "End date must be after start date"
+        ).ask()
+
+        num_names = questionary.text(
+            'How many names would you like to generate per shift?',
+            default='8',
+            validate=lambda val: (
+                val.isdigit() and 0 < int(val) <= MAX_NAMES_PER_SHIFT
+            ) or f'Please enter a number between 1 and {MAX_NAMES_PER_SHIFT}'
+        ).ask()
+
+        output_file = questionary.text(
+            'Enter the output file path:',
+            default='computer_aided_dispatch.csv',
+            validate=lambda val: os.path.splitext(val)[1] == '.csv' or 'Please enter a valid CSV file name'
+        ).ask()
+
+        # Initialize the address provider based on user input
+        if use_ollama:
+            address_provider_instance = OllamaAddressProvider(
+                city=city,
+                county=county,
+                max_addresses=int(num_records)
+            )
+        else:
+            address_provider_instance = AddressProvider(
+                max_addresses=int(num_records)
+            )
+
         # Generate data
         df_full, call_taker_names, dispatcher_names = generate_911_data(
-            num_records=int(answers['num_records']),
-            start_date=answers['start_date'],
-            end_date=answers['end_date'],
-            num_names=int(answers['num_names'])
+            num_records=int(num_records),
+            start_date=start_date,
+            end_date=end_date,
+            num_names=int(num_names),
+            address_provider=address_provider_instance
         )
 
         # Handle output directory
